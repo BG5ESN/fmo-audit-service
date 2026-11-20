@@ -115,7 +115,7 @@ fmo-audit-service --configure
 
 ### 按信任根发送审计邮件（可选）
 
-默认关闭。先启用 `FMO/RAW` 主题审计，并使用支持在 EMQX `client_attrs` 中返回 `fmo_root_fingerprint` 和 `fmo_user_fingerprint` 的 SAS。已有连接需要重新登录。
+默认关闭。需要 SAS **v1.3.0+**（该版本会在 EMQX `client_attrs` 中返回 `fmo_root_fingerprint`、`fmo_user_fingerprint` 和可选的 `fmo_ca_contact_email`）。先启用 `FMO/RAW` 主题审计，已有连接需要重新登录。
 
 从旧版升级时，先在 FAS 配置页重新点击「启用主题统计」，更新 EMQX 桥接和规则。手动配置的规则需原样选择 broker 侧的 `client_attrs`，并将桥接请求体设为 `${.}`（将整个 SELECT 结果序列化为 JSON，不能逐字段拼接），在保留原有 ingest token 的同时设置固定请求头 `X-FAS-Audit-Attrs: 1`。缺少该标记的旧桥接仍可做本地审计，不发邮件。不要从 MQTT 用户属性、用户名或消息内容填充证书指纹、`callsign` 或 `uid`。
 
