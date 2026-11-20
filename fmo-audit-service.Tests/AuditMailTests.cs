@@ -53,6 +53,30 @@ public class AuditMailTests
     }
 
     [Fact]
+    public void Null_route_enables_ca_contact_without_a_fixed_recipient()
+    {
+        var settings = Settings();
+        settings["FAS_AUDIT_MAIL_ROUTES"] = $$"""{"{{Root}}":null}""";
+        Assert.NotNull(Parse(settings));
+        using var mailer = Mailer(settings);
+        Assert.False(mailer.TryQueue(Packet(), "BG5BBB", "42", Root, Leaf, Now, Raw));
+        Assert.False(mailer.TryQueue(Packet(), "BG5BBB", "42", Root, Leaf, Now, Raw, "not-an-address"));
+        Assert.False(mailer.TryQueue(Packet(), "BG5BBB", "42", Leaf, Leaf, Now, Raw, "ca@example.invalid"));
+        Assert.True(mailer.TryQueue(Packet(), "BG5BBB", "42", Root, Leaf, Now, Raw, "ca@example.invalid"));
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("\"not-an-address\"")]
+    [InlineData("true")]
+    public void Invalid_explicit_recipients_do_not_enable_contact_fallback(string value)
+    {
+        var settings = Settings();
+        settings["FAS_AUDIT_MAIL_ROUTES"] = $$"""{"{{Root}}":{{value}}}""";
+        Assert.Throws<FormatException>(() => Parse(settings));
+    }
+
+    [Fact]
     public void Plaintext_relay_rejects_credentials()
     {
         var settings = Settings();

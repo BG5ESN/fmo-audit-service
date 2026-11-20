@@ -320,7 +320,7 @@ public static class TopicEndpoints
         if (verdict == "KICK" && clientAttrs.ValueKind == JsonValueKind.Object)
             mail.TryQueue(parsed, ReadStringAttr(clientAttrs, "callsign"), connUid,
                 ReadStringAttr(clientAttrs, "fmo_root_fingerprint"), ReadStringAttr(clientAttrs, "fmo_user_fingerprint"),
-                now.ToUniversalTime(), topic);
+                now.ToUniversalTime(), topic, ReadStringAttr(clientAttrs, "fmo_ca_contact_email"));
     }
 
     private static string? ReadStringAttr(JsonElement attrs, string name) =>

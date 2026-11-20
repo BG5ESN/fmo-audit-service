@@ -17,7 +17,7 @@ public sealed class AuditMailOptions
     internal string? Password { get; private init; }
     internal string From { get; private init; } = "";
     internal string Server { get; private init; } = "";
-    internal IReadOnlyDictionary<string, string> Routes { get; private init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string?> Routes { get; private init; } = new Dictionary<string, string?>();
 
     public static AuditMailOptions? Parse(Func<string, string?> get)
     {
@@ -62,17 +62,20 @@ public sealed class AuditMailOptions
         };
     }
 
-    private static Dictionary<string, string> ParseRoutes(string json)
+    private static Dictionary<string, string?> ParseRoutes(string json)
     {
-        var routes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var routes = new Dictionary<string, string?>(StringComparer.Ordinal);
         try
         {
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) throw Invalid("ROUTES");
             foreach (var property in doc.RootElement.EnumerateObject())
             {
-                var mailbox = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
-                if (!IsFingerprint(property.Name) || !IsMailbox(mailbox) || !routes.TryAdd(property.Name, mailbox!))
+                if (property.Value.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+                    throw Invalid("ROUTES");
+                var mailbox = property.Value.GetString();
+                if (!IsFingerprint(property.Name) || (mailbox != null && !IsMailbox(mailbox)) ||
+                    !routes.TryAdd(property.Name, mailbox))
                     throw Invalid("ROUTES");
             }
         }
@@ -83,7 +86,7 @@ public sealed class AuditMailOptions
         return routes;
     }
 
-    private static bool IsMailbox(string? value) =>
+    internal static bool IsMailbox([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? value) =>
         !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl) &&
         MailAddress.TryCreate(value, out var address) && address.Address == value;
 

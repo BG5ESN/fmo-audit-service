@@ -17,7 +17,7 @@ public sealed class AuditMailService(AuditMailOptions? options, ILogger<AuditMai
     private DateTime _windowStart;
 
     public bool TryQueue(FmoRawParser.Result packet, string? callsign, string? uid, string? rootFingerprint,
-        string? userFingerprint, DateTime now, string? topic)
+        string? userFingerprint, DateTime now, string? topic, string? caContactEmail = null)
     {
         if (options == null || topic != "FMO/RAW" || !packet.Ok || !packet.CrcOk ||
             string.IsNullOrWhiteSpace(callsign) ||
@@ -25,6 +25,12 @@ public sealed class AuditMailService(AuditMailOptions? options, ILogger<AuditMai
             !AuditMailOptions.IsFingerprint(userFingerprint) ||
             rootFingerprint == null || !options.Routes.TryGetValue(rootFingerprint, out var recipient))
             return false;
+
+        if (recipient == null)
+        {
+            if (!AuditMailOptions.IsMailbox(caContactEmail)) return false;
+            recipient = caContactEmail;
+        }
 
         callsign = callsign.Trim();
         if (packet.Uid == verifiedUid && string.Equals(packet.Callsign, callsign, StringComparison.OrdinalIgnoreCase))

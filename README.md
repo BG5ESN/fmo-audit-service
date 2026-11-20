@@ -79,7 +79,7 @@ fmo-audit-service --configure
 
 | 变量 | 值 |
 |---|---|
-| `FAS_AUDIT_MAIL_ROUTES` | JSON 对象，键为根证书的完整 FMO SHA-256 指纹（43 位无填充 base64url），值为该根的一个收件邮箱。示例：`{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA":"audit@example.org"}`（替换示例指纹） |
+| `FAS_AUDIT_MAIL_ROUTES` | JSON 对象，键为根证书的完整 FMO SHA-256 指纹（43 位无填充 base64url）。值为指定邮箱，或 JSON `null`（不带引号），表示允许用证书联系人收件。未列出的根不发信。 |
 | `FAS_AUDIT_MAIL_SERVER` | 邮件中显示的报告节点名称（自选公开名称） |
 | `FAS_AUDIT_MAIL_FROM` | 发件邮箱 |
 | `FAS_AUDIT_MAIL_SMTP_HOST` | SMTP 中继主机 |
@@ -87,7 +87,36 @@ fmo-audit-service --configure
 | `FAS_AUDIT_MAIL_SMTP_STARTTLS` | 默认 `1`，要求 STARTTLS；`0` 仅用于可信本地中继，且不允许发送凭据。不支持隐式 TLS/465 |
 | `FAS_AUDIT_MAIL_SMTP_USER` / `FAS_AUDIT_MAIL_SMTP_PASSWORD` | 中继要求认证时同时设置，否则留空 |
 
-指纹可向 CA 管理员核对，亦可查看该 CA 已认证连接在 EMQX 中的 `client_attrs.fmo_root_fingerprint`；不要使用根证书文件的 SHA-256、证书序列号或日志里的短指纹。信任某个根不会自动启用报告，邮件也不会读取证书中的邮箱。
+指纹可向 CA 管理员核对，亦可查看该 CA 已认证连接在 EMQX 中的 `client_attrs.fmo_root_fingerprint`；不要使用根证书文件的 SHA-256、证书序列号或日志里的短指纹。信任某个根不会自动启用报告。
+
+指定邮箱总是优先。只有配置为 `null` 时，FAS 才使用 SAS 从已验证证书链提供的 `client_attrs.fmo_ca_contact_email`：优先根证书 `issuer.email`，为空或格式无效则选中间证书 `subject.email`。两者均不可用、SAS 未提供该字段或客户端尚未重新登录时，只做本地审计。显式配置的邮箱无效会记录配置错误并关闭邮件，不会改投证书邮箱；SMTP 投递失败也不会切换地址。
+
+#### systemd 配置示例
+
+```sh
+sudo install -d -m 0750 /etc/fmo-fas
+sudo touch /etc/fmo-fas/audit-mail.env
+sudo chmod 0600 /etc/fmo-fas/audit-mail.env
+sudoedit /etc/fmo-fas/audit-mail.env
+```
+
+把下面内容填入文件，替换示例根指纹、邮箱和 SMTP 主机。中继不需要认证时保留最后两行注释；否则取消注释并同时填好用户名和密码。JSON 外层的单引号由 systemd 处理。
+
+```ini
+FAS_AUDIT_MAIL_ROUTES='{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA":"audit@example.org","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA":null}'
+FAS_AUDIT_MAIL_SERVER='My FMO node'
+FAS_AUDIT_MAIL_FROM=fas@example.org
+FAS_AUDIT_MAIL_SMTP_HOST=smtp.example.org
+# FAS_AUDIT_MAIL_SMTP_USER=fas@example.org
+# FAS_AUDIT_MAIL_SMTP_PASSWORD='replace-with-smtp-password'
+```
+
+运行 `sudo systemctl edit fmo-fas.service`，填入以下内容，再执行 `sudo systemctl restart fmo-fas.service`。可用 `sudo journalctl -u fmo-fas.service -n 50 --no-pager` 检查配置或投递错误。
+
+```ini
+[Service]
+EnvironmentFile=/etc/fmo-fas/audit-mail.env
+```
 
 只发送已落库、CRC 正确、归属于已配置根的 `FMO/RAW` 呼号或 UID 不一致事件。邮件含节点、时间、证书指纹和两侧身份，不含音频、IP 或认证报文。这是人工复核线索，不是吊销结论。若某根下的中继会以自身连接转发他人的 RAW，目前不能单独排除该中继，应保持该根的通知关闭。自动封禁开关不影响邮件通知。
 
