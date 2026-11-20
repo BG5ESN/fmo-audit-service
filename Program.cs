@@ -98,6 +98,17 @@ builder.Services.AddSingleton(collector);
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CollectorService>());
 builder.Services.AddSingleton(topicIngest);
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TopicIngestService>());
+AuditMailOptions? auditMailOptions = null;
+try
+{
+    auditMailOptions = AuditMailOptions.Parse(Environment.GetEnvironmentVariable);
+}
+catch (FormatException ex)
+{
+    Console.Error.WriteLine($"[AuditMail] Email alerts disabled: {ex.Message}");
+}
+builder.Services.AddSingleton(sp => new AuditMailService(auditMailOptions, sp.GetRequiredService<ILogger<AuditMailService>>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AuditMailService>());
 builder.Services.AddSingleton<UpdateProgressTracker>();
 
 // 反代场景（HTTPS 反代 → 内部 HTTP）：信任 X-Forwarded-Proto，让 Secure Cookie 在 HTTPS 下生效

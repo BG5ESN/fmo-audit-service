@@ -11,7 +11,7 @@ public static class TopicEndpoints
     {
         // POST /api/ingest — EMQX 规则引擎消息事件入口（token 校验）
         // 注意：必须同步 await 读 body——异步 Task.Run 读 Request.Body 在响应返回后不可读
-        app.MapPost("/api/ingest", async (HttpContext ctx, TopicIngestService ingest) =>
+        app.MapPost("/api/ingest", async (HttpContext ctx, TopicIngestService ingest, AuditMailService mail) =>
         {
             var token = settings.IngestToken;
             var got = ctx.Request.Headers["X-Ingest-Token"].FirstOrDefault();
@@ -22,6 +22,10 @@ public static class TopicEndpoints
             if (!ctx.Request.HasJsonContentType())
                 return Results.Json(new { ok = false, error = "bad content type" }, statusCode: 400);
 
+            // A fixed header opts the authenticated transport into reporting. Old bridges
+            // still feed local audit, but their body templates cannot supply this header.
+            var auditAttrs = ctx.Request.Headers.TryGetValue(EmqxClient.AuditAttrsHeader, out var marker) &&
+                marker.Count == 1 && marker[0] == EmqxClient.AuditAttrsVersion;
             try
             {
                 using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
@@ -56,8 +60,10 @@ public static class TopicEndpoints
                 }
                 if (!string.IsNullOrEmpty(topic) && !string.IsNullOrEmpty(clientid))
                 {
-                    ingest.Ingest(topic, username, uid, clientid, bytes, DateTime.Now);
-                    await RunIdentityAuditAsync(raw, topic, username, uid, clientid, DateTime.Now, topicIngest, db, emqx, collector);
+                    var now = DateTime.Now;
+                    ingest.Ingest(topic, username, uid, clientid, bytes, now);
+                    await RunIdentityAuditAsync(raw, topic, username, uid, clientid, now, topicIngest, db, emqx, collector,
+                        mail, auditAttrs ? ca : default);
                 }
             }
             catch (Exception ex)
@@ -215,7 +221,8 @@ public static class TopicEndpoints
 
     // 包头审计（身份控制）：解包 FMO/RAW 包头 → 比对连接身份 → KICK 自动拉黑 / WARN 仅记录 / FAIL 降级
     private static async Task RunIdentityAuditAsync(byte[]? raw, string? topic, string? connCallsign, string? connUid, string? clientid, DateTime now,
-    TopicIngestService topicIngest, Database db, EmqxClient emqx, CollectorService collector)
+        TopicIngestService topicIngest, Database db, EmqxClient emqx, CollectorService collector,
+        AuditMailService mail, JsonElement clientAttrs)
     {
         if (raw == null || raw.Length == 0) return;   // 无 payload（文本统计模式）不审计
         var parsed = FmoRawParser.Parse(raw);
@@ -306,8 +313,18 @@ public static class TopicEndpoints
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[Audit] 事件落库失败: {ex.Message}");
+            return;
         }
+
+        // Do not use the username fallback for off-node reporting.
+        if (verdict == "KICK" && clientAttrs.ValueKind == JsonValueKind.Object)
+            mail.TryQueue(parsed, ReadStringAttr(clientAttrs, "callsign"), connUid,
+                ReadStringAttr(clientAttrs, "fmo_root_fingerprint"), ReadStringAttr(clientAttrs, "fmo_user_fingerprint"),
+                now.ToUniversalTime(), topic, ReadStringAttr(clientAttrs, "fmo_ca_contact_email"));
     }
+
+    private static string? ReadStringAttr(JsonElement attrs, string name) =>
+        attrs.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
 static string GetLanIp()
     {

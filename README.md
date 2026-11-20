@@ -113,6 +113,59 @@ fmo-audit-service --configure
 2. 展开呼号查看 clientid 明细，确认设备，导出 CSV 留档
 3. 排行榜 / 主题统计 / 在线列表 → 呼号行「拉黑」→ 原因 + 时长（永久或临时）→ 立即踢下线并禁止重连
 
+### 按信任根发送审计邮件（可选）
+
+默认关闭。先启用 `FMO/RAW` 主题审计，并使用支持在 EMQX `client_attrs` 中返回 `fmo_root_fingerprint` 和 `fmo_user_fingerprint` 的 SAS。已有连接需要重新登录。
+
+从旧版升级时，先在 FAS 配置页重新点击「启用主题统计」，更新 EMQX 桥接和规则。手动配置的规则需原样选择 broker 侧的 `client_attrs`，并将桥接请求体设为 `${.}`（将整个 SELECT 结果序列化为 JSON，不能逐字段拼接），在保留原有 ingest token 的同时设置固定请求头 `X-FAS-Audit-Attrs: 1`。缺少该标记的旧桥接仍可做本地审计，不发邮件。不要从 MQTT 用户属性、用户名或消息内容填充证书指纹、`callsign` 或 `uid`。
+
+将以下变量配置到 FAS **服务进程**环境（systemd 可使用只有管理员可读的 `EnvironmentFile`），然后重启 FAS：
+
+| 变量 | 值 |
+|---|---|
+| `FAS_AUDIT_MAIL_ROUTES` | JSON 对象，键为根证书的完整 FMO SHA-256 指纹（43 位无填充 base64url）。值为指定邮箱，或 JSON `null`（不带引号），表示允许用证书联系人收件。未列出的根不发信。 |
+| `FAS_AUDIT_MAIL_SERVER` | 邮件中显示的报告节点名称（自选公开名称） |
+| `FAS_AUDIT_MAIL_FROM` | 发件邮箱 |
+| `FAS_AUDIT_MAIL_SMTP_HOST` | SMTP 中继主机 |
+| `FAS_AUDIT_MAIL_SMTP_PORT` | 默认 `587` |
+| `FAS_AUDIT_MAIL_SMTP_STARTTLS` | 默认 `1`，要求 STARTTLS；`0` 仅用于可信本地中继，且不允许发送凭据。不支持隐式 TLS/465 |
+| `FAS_AUDIT_MAIL_SMTP_USER` / `FAS_AUDIT_MAIL_SMTP_PASSWORD` | 中继要求认证时同时设置，否则留空 |
+
+指纹可向 CA 管理员核对，亦可查看该 CA 已认证连接在 EMQX 中的 `client_attrs.fmo_root_fingerprint`；不要使用根证书文件的 SHA-256、证书序列号或日志里的短指纹。信任某个根不会自动启用报告。
+
+指定邮箱总是优先。只有配置为 `null` 时，FAS 才使用 SAS 从已验证证书链提供的 `client_attrs.fmo_ca_contact_email`：优先根证书 `issuer.email`，为空或格式无效则选中间证书 `subject.email`。两者均不可用、SAS 未提供该字段或客户端尚未重新登录时，只做本地审计。显式配置的邮箱无效会记录配置错误并关闭邮件，不会改投证书邮箱；SMTP 投递失败也不会切换地址。
+
+#### systemd 配置示例
+
+```sh
+sudo install -d -m 0750 /etc/fmo-fas
+sudo touch /etc/fmo-fas/audit-mail.env
+sudo chmod 0600 /etc/fmo-fas/audit-mail.env
+sudoedit /etc/fmo-fas/audit-mail.env
+```
+
+把下面内容填入文件，替换示例根指纹、邮箱和 SMTP 主机。中继不需要认证时保留最后两行注释；否则取消注释并同时填好用户名和密码。JSON 外层的单引号由 systemd 处理。
+
+```ini
+FAS_AUDIT_MAIL_ROUTES='{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA":"audit@example.org","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA":null}'
+FAS_AUDIT_MAIL_SERVER='My FMO node'
+FAS_AUDIT_MAIL_FROM=fas@example.org
+FAS_AUDIT_MAIL_SMTP_HOST=smtp.example.org
+# FAS_AUDIT_MAIL_SMTP_USER=fas@example.org
+# FAS_AUDIT_MAIL_SMTP_PASSWORD='replace-with-smtp-password'
+```
+
+运行 `sudo systemctl edit fmo-fas.service`，填入以下内容，再执行 `sudo systemctl restart fmo-fas.service`。可用 `sudo journalctl -u fmo-fas.service -n 50 --no-pager` 检查配置或投递错误。
+
+```ini
+[Service]
+EnvironmentFile=/etc/fmo-fas/audit-mail.env
+```
+
+只发送已落库、CRC 正确、归属于已配置根的 `FMO/RAW` 呼号或 UID 不一致事件。邮件含节点、时间、证书指纹和两侧身份，不含音频、IP 或认证报文。这是人工复核线索，不是吊销结论。若某根下的中继会以自身连接转发他人的 RAW，目前不能单独排除该中继，应保持该根的通知关闭。自动封禁开关不影响邮件通知。
+
+通知使用有界内存队列，同一根和用户证书组合每 10 分钟窗口最多一封，每个 FAS 进程每窗口最多 20 封。邮件失败会记入服务日志，不重试、不影响本地审计或封禁；队列满或重启时未发邮件可能丢失。
+
 ## 升级 / 卸载
 
 | 操作 | 方式 |
