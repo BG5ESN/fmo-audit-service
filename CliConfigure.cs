@@ -9,8 +9,9 @@ public static class CliConfigure
 {
     public static async Task<(string? Error, string? Message)> RunAsync()
     {
-        // 配置一律走环境变量：EMQX_URL / EMQX_API_KEY / EMQX_API_SECRET（+ 可选 EMQX_MONITOR_DB），
+        // 配置一律走环境变量：EMQX_URL / EMQX_API_KEY / EMQX_API_SECRET（+ 可选 FAS_HOST / EMQX_MONITOR_DB），
         // 不带命令行参数 —— Secret 走命令行会进 shell history，环境变量方式强制安全路径
+        var fasHost = Environment.GetEnvironmentVariable("FAS_HOST");
         var emqx = Environment.GetEnvironmentVariable("EMQX_URL");
         var key = Environment.GetEnvironmentVariable("EMQX_API_KEY");
         var secret = Environment.GetEnvironmentVariable("EMQX_API_SECRET");
@@ -56,11 +57,18 @@ public static class CliConfigure
                           "不一致时服务读不到本配置，需带 EMQX_MONITOR_DB=<服务同路径> 重跑");
 
         // 3) 自动设置主题统计 bridge（主题默认 FMO/RAW）
-        // webhook 地址：EMQX_MONITOR_WEBHOOK_URL 显式指定时直接使用（Docker Compose 等场景，容器动态 IP 不可用），
-        // 否则保持原行为，通过 GetLanIp() 自动探测本机出口 IP
+        // webhook 地址优先级：EMQX_MONITOR_WEBHOOK_URL（完整 URL，Docker Compose 等容器场景）
+        //   > FAS_HOST（只填主机名，子路径/公网部署时覆盖自动探测的本机 IP）
+        //   > GetLanIp() 自动探测本机出口 IP
         var webhookOverride = Environment.GetEnvironmentVariable("EMQX_MONITOR_WEBHOOK_URL");
+        var webhookSource = !string.IsNullOrWhiteSpace(webhookOverride) ? "EMQX_MONITOR_WEBHOOK_URL" : null;
+        if (string.IsNullOrWhiteSpace(webhookOverride) && !string.IsNullOrWhiteSpace(fasHost))
+        {
+            webhookOverride = $"http://{fasHost.Trim()}:{port}/api/ingest";
+            webhookSource = "FAS_HOST";
+        }
         var webhook = WebHelpers.ResolveWebhookUrl(webhookOverride, port);
-        Console.WriteLine($"  webhook 来源: {(!string.IsNullOrWhiteSpace(webhookOverride) ? "EMQX_MONITOR_WEBHOOK_URL" : "自动探测本机 IP")} → {webhook}");
+        Console.WriteLine($"  webhook 来源: {webhookSource ?? "自动探测本机 IP"} → {webhook}");
         var token = settings.IngestToken;
         const string topic = "FMO/RAW";
         Console.WriteLine($"[3/3] 设置主题统计 bridge: webhook={webhook} topic={topic}");
