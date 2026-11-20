@@ -69,6 +69,30 @@ fmo-audit-service --configure
 2. 展开呼号查看 clientid 明细，确认设备，导出 CSV 留档
 3. 排行榜 / 主题统计 / 在线列表 → 呼号行「拉黑」→ 原因 + 时长（永久或临时）→ 立即踢下线并禁止重连
 
+### 按信任根发送审计邮件（可选）
+
+默认关闭。先启用 `FMO/RAW` 主题审计，并使用支持在 EMQX `client_attrs` 中返回 `fmo_root_fingerprint` 和 `fmo_user_fingerprint` 的 SAS。已有连接需要重新登录。
+
+从旧版升级时，先在 FAS 配置页重新点击「启用主题统计」，更新 EMQX 桥接和规则。手动配置的规则需原样选择 broker 侧的 `client_attrs`，并将桥接请求体设为 `${.}`（将整个 SELECT 结果序列化为 JSON，不能逐字段拼接），在保留原有 ingest token 的同时设置固定请求头 `X-FAS-Audit-Attrs: 1`。缺少该标记的旧桥接仍可做本地审计，不发邮件。不要从 MQTT 用户属性、用户名或消息内容填充证书指纹、`callsign` 或 `uid`。
+
+将以下变量配置到 FAS **服务进程**环境（systemd 可使用只有管理员可读的 `EnvironmentFile`），然后重启 FAS：
+
+| 变量 | 值 |
+|---|---|
+| `FAS_AUDIT_MAIL_ROUTES` | JSON 对象，键为根证书的完整 FMO SHA-256 指纹（43 位无填充 base64url），值为该根的一个收件邮箱。示例：`{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA":"audit@example.org"}`（替换示例指纹） |
+| `FAS_AUDIT_MAIL_SERVER` | 邮件中显示的报告节点名称（自选公开名称） |
+| `FAS_AUDIT_MAIL_FROM` | 发件邮箱 |
+| `FAS_AUDIT_MAIL_SMTP_HOST` | SMTP 中继主机 |
+| `FAS_AUDIT_MAIL_SMTP_PORT` | 默认 `587` |
+| `FAS_AUDIT_MAIL_SMTP_STARTTLS` | 默认 `1`，要求 STARTTLS；`0` 仅用于可信本地中继，且不允许发送凭据。不支持隐式 TLS/465 |
+| `FAS_AUDIT_MAIL_SMTP_USER` / `FAS_AUDIT_MAIL_SMTP_PASSWORD` | 中继要求认证时同时设置，否则留空 |
+
+指纹可向 CA 管理员核对，亦可查看该 CA 已认证连接在 EMQX 中的 `client_attrs.fmo_root_fingerprint`；不要使用根证书文件的 SHA-256、证书序列号或日志里的短指纹。信任某个根不会自动启用报告，邮件也不会读取证书中的邮箱。
+
+只发送已落库、CRC 正确、归属于已配置根的 `FMO/RAW` 呼号或 UID 不一致事件。邮件含节点、时间、证书指纹和两侧身份，不含音频、IP 或认证报文。这是人工复核线索，不是吊销结论。若某根下的中继会以自身连接转发他人的 RAW，目前不能单独排除该中继，应保持该根的通知关闭。自动封禁开关不影响邮件通知。
+
+通知使用有界内存队列，同一根和用户证书组合每 10 分钟窗口最多一封，每个 FAS 进程每窗口最多 20 封。邮件失败会记入服务日志，不重试、不影响本地审计或封禁；队列满或重启时未发邮件可能丢失。
+
 ## 升级 / 卸载
 
 | 操作 | 方式 |

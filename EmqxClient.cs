@@ -20,7 +20,16 @@ public class EmqxClient
 
     private const string TopicBridgeName = "fas-auth-bridge";
     private const string TopicRuleName = "fas-auth-rule";
-    private static Dictionary<string, string> BridgeHeaders(string token) => new() { ["content-type"] = "application/json", ["x-ingest-token"] = token };
+    // Let EMQX JSON-encode the entire SQL result, rather than interpolating MQTT strings.
+    private const string TopicBridgeBody = "${.}";
+    internal const string AuditAttrsHeader = "x-fas-audit-attrs";
+    internal const string AuditAttrsVersion = "1";
+    private static Dictionary<string, string> BridgeHeaders(string token) => new()
+    {
+        ["content-type"] = "application/json",
+        ["x-ingest-token"] = token,
+        [AuditAttrsHeader] = AuditAttrsVersion,
+    };
 
     /// <summary>配置 EMQX 连接并验证连通性</summary>
     /// <returns>成功返回 null，失败返回错误消息</returns>
@@ -426,7 +435,7 @@ public class EmqxClient
             url = hookUrl,
             method = "post",
             headers = BridgeHeaders(token),
-            body = "{\"topic\":\"${topic}\",\"username\":\"${username}\",\"clientid\":\"${clientid}\",\"payload\":\"${payload}\",\"qos\":\"${qos}\",\"client_attrs\":${client_attrs}}",
+            body = TopicBridgeBody,
             enable = true,
             max_retries = 2
         });
@@ -446,7 +455,7 @@ public class EmqxClient
             url = hookUrl,
             method = "post",
             headers = BridgeHeaders(token),
-            body = "{\"topic\":\"${topic}\",\"username\":\"${username}\",\"clientid\":\"${clientid}\",\"payload\":\"${payload}\",\"qos\":\"${qos}\",\"client_attrs\":${client_attrs}}",
+            body = TopicBridgeBody,
             enable = true,
             max_retries = 2
         });
