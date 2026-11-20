@@ -75,6 +75,36 @@ docker compose up -d
 
 两个命令完成镜像拉取与容器重建；单实例部署重建期间会有短暂连接中断，非零中断更新。
 
+容器默认设置 `TZ=Asia/Shanghai`；需要其他时区时用 `TZ=UTC docker compose up -d` 覆盖。FAS 按服务器本地时间存储审计与统计数据，时区不正确会导致按时间范围查询偏移。
+
+### 子路径部署（nginx）
+
+前端资源使用相对路径，可以挂在域名子路径下，例如 `http://fmo.example.com/fas/index.html`：
+
+```nginx
+location /fas/ {
+    proxy_pass http://127.0.0.1:9527/;
+}
+```
+
+`proxy_pass` 末尾的 `/` 不能省略，它负责剥离 `/fas/` 前缀。访问时必须使用 `/fas/` 或 `/fas/index.html`；`/fas`（无尾斜杠）不会命中该 location，如需支持可补：
+
+```nginx
+location = /fas { return 301 /fas/; }
+```
+
+`--configure` 时用 `FAS_HOST` 指定 webhook 的主机名（只填主机名或 IPv4，不能带协议、端口、路径）：
+
+```bash
+FAS_HOST=fmo.example.com \
+EMQX_URL=http://<EMQX地址> \
+EMQX_API_KEY=<key> \
+EMQX_API_SECRET=<secret> \
+fmo-audit-service --configure
+```
+
+`EMQX_MONITOR_WEBHOOK_URL` 优先级高于 `FAS_HOST`；需要 HTTPS 或自定义路径时用前者。HTTPS 反代还需设置 `EMQX_MONITOR_TRUST_PROXY=1`。
+
 ### 首次配置
 
 1. 访问 `http://<服务器IP>:9527`，设置管理员账号（首次强制）
@@ -107,6 +137,8 @@ EMQX_MONITOR_WEBHOOK_URL=http://fas:9527/api/ingest \
 fmo-audit-service --configure
 ```
 
+`EMQX_MONITOR_WEBHOOK_URL` 必须是完整的 `http://` 或 `https://` URL；只想覆盖主机名时用 `FAS_HOST`（优先级低于 `EMQX_MONITOR_WEBHOOK_URL`）。
+
 ## 反查伪造数据包
 
 1. 收到投诉 → 主题统计 → 选时间范围 → 时间轴 hover 查看每 10 秒谁发得多
@@ -131,7 +163,8 @@ fmo-audit-service --configure
 | `EMQX_URL` | - | 命令行配置（--configure）用：EMQX 地址 |
 | `EMQX_API_KEY` | - | 命令行配置（--configure）用：API 密钥 Key |
 | `EMQX_API_SECRET` | - | 命令行配置（--configure）用：API 密钥 Secret |
-| `EMQX_MONITOR_WEBHOOK_URL` | - | 命令行配置（--configure）用：主题统计 bridge 的 webhook 地址，显式指定时直接使用；不设置时保持原行为（自动探测本机出口 IP 拼 `http://<IP>:<PORT>/api/ingest`）。Docker Compose 等容器动态 IP 场景应显式设置，例如 `http://fas:9527/api/ingest` |
+| `EMQX_MONITOR_WEBHOOK_URL` | - | 命令行配置（--configure）用：主题统计 bridge 的完整 webhook 地址，必须是 `http://` 或 `https://` 绝对 URL；优先级高于 `FAS_HOST`。不设置时自动探测本机出口 IP 拼 `http://<IP>:<PORT>/api/ingest`。Docker Compose 等容器动态 IP 场景应显式设置，例如 `http://fas:9527/api/ingest` |
+| `FAS_HOST` | - | 命令行配置（--configure）用：只填主机名或 IPv4，覆盖自动探测的本机 IP；不能带协议、端口或路径。未设置 `EMQX_MONITOR_WEBHOOK_URL` 时生效 |
 
 ## 数据与备份
 
@@ -152,7 +185,7 @@ bash script/gen-meta.sh                  # 生成 OTA 元数据 fas.json（版�
 
 ## 注意事项
 
-- 数据按服务器本地时间存储，请确保服务器时区正确（`timedatectl set-timezone Asia/Shanghai`）
+- 数据按服务器本地时间存储，请确保服务器时区正确（`timedatectl set-timezone Asia/Shanghai`；Docker 部署默认 `TZ=Asia/Shanghai`，可用同名环境变量覆盖）
 - 客户端在线不足 1 分钟（闪连即断）可能不被排行榜记录，属预期行为
 - 安装/运维细节（Windows 服务、反向代理 HTTPS、EMQX 集群）见 [安装指南](docs/fas-install-guide.md)
 

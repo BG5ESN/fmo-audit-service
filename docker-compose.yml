@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
 
     environment:
+      TZ: ${TZ:-Asia/Shanghai}
       EMQX_MONITOR_PORT: "9527"
       EMQX_MONITOR_DB: /data/fmo-audit-service.db
 

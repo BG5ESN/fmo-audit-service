@@ -24,6 +24,19 @@ public static class WebHelpers
         return v.Contains(',') || v.Contains('"') ? $"\"{v.Replace("\"", "\"\"")}\"" : v;
     }
 
+    /// <summary>--configure 的 FAS_HOST：只接受主机名或 IPv4（不接受协议、端口、路径、IPv6）</summary>
+    public static bool IsHostName(string? value)
+    {
+        var host = value?.Trim();
+        return !string.IsNullOrEmpty(host) &&
+            Uri.CheckHostName(host) is UriHostNameType.Dns or UriHostNameType.IPv4;
+    }
+
+    /// <summary>--configure 的 EMQX_MONITOR_WEBHOOK_URL：只接受 http/https 绝对 URL</summary>
+    public static bool IsHttpUrl(string? value) =>
+        Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
     /// <summary>--configure 的主题统计 webhook 地址：显式指定（如 Docker Compose 场景）时直接使用，
     /// 否则回退自动探测本机出口 IP——供 CliConfigure 调用，抽成纯函数便于单测</summary>
     public static string ResolveWebhookUrl(string? overrideUrl, int port)
