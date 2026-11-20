@@ -61,9 +61,13 @@ public static class CliConfigure
         //   > FAS_HOST（只填主机名，子路径/公网部署时覆盖自动探测的本机 IP）
         //   > GetLanIp() 自动探测本机出口 IP
         var webhookOverride = Environment.GetEnvironmentVariable("EMQX_MONITOR_WEBHOOK_URL");
+        if (!string.IsNullOrWhiteSpace(webhookOverride) && !WebHelpers.IsHttpUrl(webhookOverride))
+            return ($"EMQX_MONITOR_WEBHOOK_URL 必须是 http/https 绝对 URL: {webhookOverride}", null);
         var webhookSource = !string.IsNullOrWhiteSpace(webhookOverride) ? "EMQX_MONITOR_WEBHOOK_URL" : null;
         if (string.IsNullOrWhiteSpace(webhookOverride) && !string.IsNullOrWhiteSpace(fasHost))
         {
+            if (!WebHelpers.IsHostName(fasHost))
+                return ($"FAS_HOST 只填主机名或 IPv4（不能带协议、端口或路径）: {fasHost}", null);
             webhookOverride = $"http://{fasHost.Trim()}:{port}/api/ingest";
             webhookSource = "FAS_HOST";
         }

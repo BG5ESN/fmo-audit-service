@@ -143,4 +143,42 @@ public class WebHelpersTests
         Assert.StartsWith("http://", url);
         Assert.EndsWith(":9527/api/ingest", url);
     }
+
+    [Theory]
+    [InlineData("fas.example.com")]
+    [InlineData("192.168.1.10")]
+    [InlineData(" localhost ")]
+    public void IsHostName_接受主机名和IPv4(string value)
+    {
+        Assert.True(WebHelpers.IsHostName(value));
+    }
+
+    [Theory]
+    [InlineData("https://fas.example.com")]
+    [InlineData("fas.example.com:9527")]
+    [InlineData("fas/ingest")]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void IsHostName_拒绝协议端口路径(string value)
+    {
+        Assert.False(WebHelpers.IsHostName(value));
+    }
+
+    [Theory]
+    [InlineData("http://fas:9527/api/ingest")]
+    [InlineData("https://fas.example.com/api/ingest")]
+    public void IsHttpUrl_接受http和https(string value)
+    {
+        Assert.True(WebHelpers.IsHttpUrl(value));
+    }
+
+    [Theory]
+    [InlineData("fas:9527/api/ingest")]
+    [InlineData("ftp://fas/api/ingest")]
+    [InlineData("not a url")]
+    [InlineData("")]
+    public void IsHttpUrl_拒绝非http绝对URL(string value)
+    {
+        Assert.False(WebHelpers.IsHttpUrl(value));
+    }
 }
