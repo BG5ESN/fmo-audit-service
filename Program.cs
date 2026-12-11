@@ -98,17 +98,13 @@ builder.Services.AddSingleton(collector);
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CollectorService>());
 builder.Services.AddSingleton(topicIngest);
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TopicIngestService>());
-AuditMailOptions? auditMailOptions = null;
-try
-{
-    auditMailOptions = AuditMailOptions.Parse(Environment.GetEnvironmentVariable);
-}
-catch (FormatException ex)
-{
-    Console.Error.WriteLine($"[AuditMail] Email alerts disabled: {ex.Message}");
-}
-builder.Services.AddSingleton(sp => new AuditMailService(auditMailOptions, sp.GetRequiredService<ILogger<AuditMailService>>()));
+var auditSettings = new AuditNotificationSettings(db, dbPath, Environment.GetEnvironmentVariable);
+builder.Services.AddSingleton(auditSettings);
+builder.Services.AddSingleton(sp => new AuditMailService(auditSettings, sp.GetRequiredService<ILogger<AuditMailService>>(), db));
+builder.Services.AddSingleton(sp => new AuditWebhookService(auditSettings, db, sp.GetRequiredService<ILogger<AuditWebhookService>>()));
+builder.Services.AddSingleton<AuditNotifications>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AuditMailService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AuditWebhookService>());
 builder.Services.AddSingleton<UpdateProgressTracker>();
 
 // 反代场景（HTTPS 反代 → 内部 HTTP）：信任 X-Forwarded-Proto，让 Secure Cookie 在 HTTPS 下生效
@@ -132,6 +128,11 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     });
 builder.Services.AddAuthorization();
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = AuditNotificationEndpoints.CsrfHeaderName;
+    options.Cookie.SameSite = SameSiteMode.Strict;
+});
 
 var app = builder.Build();
 
@@ -374,6 +375,7 @@ app.MapGet("/api/export.csv", (string from, string to, string? order, Database d
 
 // ---- 主题统计（规则引擎 Webhook）----
 app.MapTopicEndpoints(settings, port, topicIngest, emqx, db, collector);
+app.MapAuditNotificationEndpoints();
 
 // ---- 兼容性自检 ----
 
@@ -409,6 +411,8 @@ app.MapGet("/api/online", () =>
             // 呼号优先 client_attrs.callsign；username "undefined"（Erlang atom 序列化）归一为 null；都没有 → 匿名
             name = c.Callsign ?? NormalizeUser(c.Username),
             uid = c.Uid,
+            fmo_root_fingerprint = c.RootFingerprint,
+            fmo_user_fingerprint = c.UserFingerprint,
             is_anonymous = string.IsNullOrEmpty(c.Callsign) && string.IsNullOrEmpty(NormalizeUser(c.Username)),
             clientid = c.ClientId,
             ip = c.IpAddress,
@@ -461,8 +465,13 @@ app.MapPost("/api/admin/reset", async () =>
     // 3) 清空采集器/接收器内存状态（计数器基线、聚合缓冲、计数归零）
     collector.ResetState();
     topicIngest.Reset();
-    // 4) 清空全部表
-    db.ClearAll();
+    // 4) 清空配置并使仍在排队的旧通知失效
+    lock (auditSettings.Gate)
+    {
+        auditSettings.Reset();
+        app.Services.GetRequiredService<AuditMailService>().ClearResults();
+        app.Services.GetRequiredService<AuditWebhookService>().ClearResults();
+    }
     return Results.Json(new { ok = true });
 });
 

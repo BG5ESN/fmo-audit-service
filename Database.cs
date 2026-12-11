@@ -19,7 +19,7 @@ public class Database
     public static readonly TimeSpan Retention = TimeSpan.FromDays(30);
 
     /// <summary>schema 版本（PRAGMA user_version）。加字段/索引：版本 +1 并在 MigrateTo 加 ALTER</summary>
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
 
     public Database(string dbPath)
     {
@@ -119,7 +119,10 @@ public class Database
                 srv_uid       TEXT,
                 pkt_ts        TEXT,               -- 包内 timestamp 原值（uint32 字符串）
                 stream_begin  TEXT,
-                ban           INTEGER NOT NULL DEFAULT 0   -- 是否触发自动拉黑
+                ban               INTEGER NOT NULL DEFAULT 0, -- 是否触发自动拉黑
+                root_fingerprint  TEXT,
+                user_fingerprint  TEXT,
+                event_id          TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_packets(ts);
             CREATE INDEX IF NOT EXISTS idx_audit_verdict ON audit_packets(verdict, ts);
@@ -128,12 +131,16 @@ public class Database
 
         // ---- schema 迁移：user_version 逐版本升级。新表结构放基线 CREATE；
         //      老库缺列/新索引在 MigrateTo 里 ALTER（加字段 = SchemaVersion+1 + MigrateTo 加分支）----
-        var ver = GetUserVersion(conn);
-        while (ver < SchemaVersion)
+        using (var migration = conn.BeginTransaction())
         {
-            ver++;
-            MigrateTo(conn, ver);
-            SetUserVersion(conn, ver);
+            var ver = GetUserVersion(conn, migration);
+            while (ver < SchemaVersion)
+            {
+                ver++;
+                MigrateTo(conn, migration, ver);
+                SetUserVersion(conn, migration, ver);
+            }
+            migration.Commit();
         }
 
         // WAL + 性能（单进程读写，NORMAL 足够安全）
@@ -142,30 +149,47 @@ public class Database
         pragma.ExecuteNonQuery();
     }
 
-    private static int GetUserVersion(SqliteConnection conn)
+    private static int GetUserVersion(SqliteConnection conn, SqliteTransaction migration)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = migration;
         cmd.CommandText = "PRAGMA user_version";
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
-    private static void SetUserVersion(SqliteConnection conn, int v)
+    private static void SetUserVersion(SqliteConnection conn, SqliteTransaction migration, int v)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = migration;
         cmd.CommandText = $"PRAGMA user_version = {v}";
         cmd.ExecuteNonQuery();
     }
 
     /// <summary>逐版本迁移：case N 执行 v(N-1)→vN 的 ALTER（基线 v1 由 CREATE IF NOT EXISTS 保证，无需操作）</summary>
-    private static void MigrateTo(SqliteConnection conn, int version)
+    private static void MigrateTo(SqliteConnection conn, SqliteTransaction migration, int version)
     {
         switch (version)
         {
             case 1:
                 break;   // 基线
-            // case 2:
-            //     using (var c = conn.CreateCommand()) { c.CommandText = "ALTER TABLE xxx ADD COLUMN yyy ..."; c.ExecuteNonQuery(); }
-            //     break;
+            case 2:
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = migration;
+                    cmd.CommandText = "PRAGMA table_info(audit_packets)";
+                    var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read()) columns.Add(reader.GetString(1));
+                    }
+                    foreach (var name in new[] { "root_fingerprint", "user_fingerprint", "event_id" })
+                    {
+                        if (columns.Contains(name)) continue;
+                        cmd.CommandText = $"ALTER TABLE audit_packets ADD COLUMN {name} TEXT";
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                break;
             default:
                 throw new InvalidOperationException($"未知的 schema 版本: {version}");
         }
@@ -825,10 +849,11 @@ public class Database
             cmd.CommandText = """
                 INSERT INTO audit_packets
                     (ts, topic, clientid, conn_callsign, conn_uid, pkt_callsign, pkt_uid,
-                     verdict, len, frame_num, crc_ok, smeter, srv_uid, pkt_ts, stream_begin, ban)
+                     verdict, len, frame_num, crc_ok, smeter, srv_uid, pkt_ts, stream_begin, ban,
+                     root_fingerprint, user_fingerprint, event_id)
                 VALUES
                     ($ts, $topic, $cid, $cc, $cu, $pc, $pu,
-                     $v, $len, $fn, $crc, $smt, $su, $pts, $sb, $ban)
+                     $v, $len, $fn, $crc, $smt, $su, $pts, $sb, $ban, $root, $user, $event)
                 """;
             cmd.Parameters.AddWithValue("$ts", r.Ts);
             cmd.Parameters.AddWithValue("$topic", r.Topic);
@@ -846,6 +871,9 @@ public class Database
             cmd.Parameters.AddWithValue("$pts", (object?)r.PktTs ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$sb", (object?)r.StreamBegin ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$ban", r.Ban ? 1 : 0);
+            cmd.Parameters.AddWithValue("$root", (object?)r.RootFingerprint ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$user", (object?)r.UserFingerprint ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$event", (object?)r.EventId ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -859,7 +887,8 @@ public class Database
             using var cmd = conn.CreateCommand();
             var sql = """
                 SELECT ts, topic, clientid, conn_callsign, conn_uid, pkt_callsign, pkt_uid,
-                       verdict, len, frame_num, crc_ok, smeter, srv_uid, pkt_ts, stream_begin, ban
+                       verdict, len, frame_num, crc_ok, smeter, srv_uid, pkt_ts, stream_begin, ban,
+                       root_fingerprint, user_fingerprint, event_id
                 FROM audit_packets
                 WHERE ts BETWEEN $from AND $to
                 """;
@@ -894,6 +923,9 @@ public class Database
                     PktTs = r.IsDBNull(13) ? null : r.GetString(13),
                     StreamBegin = r.IsDBNull(14) ? null : r.GetString(14),
                     Ban = r.GetInt64(15) != 0,
+                    RootFingerprint = r.IsDBNull(16) ? null : r.GetString(16),
+                    UserFingerprint = r.IsDBNull(17) ? null : r.GetString(17),
+                    EventId = r.IsDBNull(18) ? null : r.GetString(18),
                 });
             }
             return list;
@@ -957,17 +989,31 @@ public class Database
     }
 
     /// <summary>完全重置：清空全部表（统计 + 配置 + 管理员），恢复到首次安装状态</summary>
-    public void ClearAll()
+    public void ClearAll() => ClearAll(null);
+
+    internal void ClearAll((string Key, string Value)? retainedSetting)
     {
         lock (_lock)
         {
             using var conn = Open();
-            foreach (var t in new[] { "minute_stats", "topic_stats", "health_snapshots", "settings", "admin_user", "blacklist_audit" })
+            using var transaction = conn.BeginTransaction();
+            foreach (var t in new[] { "minute_stats", "topic_stats", "health_snapshots", "settings", "admin_user", "blacklist_audit", "audit_packets" })
             {
                 using var cmd = conn.CreateCommand();
+                cmd.Transaction = transaction;
                 cmd.CommandText = $"DELETE FROM {t}";
                 cmd.ExecuteNonQuery();
             }
+            if (retainedSetting is { } setting)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = transaction;
+                cmd.CommandText = "INSERT INTO settings (key, value) VALUES ($key, $value)";
+                cmd.Parameters.AddWithValue("$key", setting.Key);
+                cmd.Parameters.AddWithValue("$value", setting.Value);
+                cmd.ExecuteNonQuery();
+            }
+            transaction.Commit();
         }
     }
 
@@ -1139,6 +1185,9 @@ public class AuditPacketRow
     public string? PktTs { get; init; }
     public string? StreamBegin { get; init; }
     public bool Ban { get; init; }
+    public string? RootFingerprint { get; init; }
+    public string? UserFingerprint { get; init; }
+    public string? EventId { get; init; }
 }
 
 /// <summary>呼号明细行</summary>

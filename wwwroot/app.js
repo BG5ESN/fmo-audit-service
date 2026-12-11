@@ -817,6 +817,45 @@
     }, 30000);
   }
 
+  function certificateFingerprintHtml(label, fingerprint) {
+    const value = fingerprint
+      ? `<code class="mono">${esc(fingerprint)}</code> <button type="button" class="btn btn-small" aria-label="复制${label}证书指纹" data-fingerprint="${esc(fingerprint)}">复制</button>`
+      : '<span class="ban-note">未提供</span>';
+    return `<div class="certificate-fingerprint">${label}证书 ${value}</div>`;
+  }
+
+  function bindFingerprintCopy(tbody) {
+    tbody.addEventListener('click', async e => {
+      const button = e.target.closest('[data-fingerprint]');
+      if (!button) return;
+      const fingerprint = button.dataset.fingerprint;
+      let copied = false;
+      if (navigator.clipboard) {
+        try {
+          await navigator.clipboard.writeText(fingerprint);
+          copied = true;
+        } catch { /* Continue with the same fallback as HTTP. */ }
+      }
+      if (!copied) {
+        const input = document.createElement('textarea');
+        input.value = fingerprint;
+        input.readOnly = true;
+        input.tabIndex = -1;
+        input.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+        document.body.appendChild(input);
+        try {
+          input.select();
+          copied = document.execCommand('copy');
+        } catch { /* The fingerprint remains selectable in the row. */ }
+        finally {
+          input.remove();
+          button.focus({ preventScroll: true });
+        }
+      }
+      $('fingerprint-copy-status').textContent = copied ? '已复制指纹' : '复制失败，请选中指纹手动复制';
+    });
+  }
+
   // ---------------- 在线列表页 ----------------
 
   if (page === 'online.html') { initOnline(); }
@@ -875,6 +914,7 @@
         const name = r.name || r.clientid;   // 匿名显示 clientid
         tr.innerHTML = `
           <td>${esc(name)}${banned ? '<span class="ban-badge">已拉黑</span>' : ''}${r.uid ? `（${esc(r.uid)}）` : ''}</td>
+          <td>${certificateFingerprintHtml('根', r.fmo_root_fingerprint)}${certificateFingerprintHtml('用户', r.fmo_user_fingerprint)}</td>
           <td class="mono">${esc(r.clientid)}</td>
           <td class="mono">${esc(r.ip || '-')}</td>
           <td title="在线时长：${esc(fmtDur(r.connected_at))}">${fmtTs(r.connected_at)}</td>
@@ -893,6 +933,7 @@
       load();
     }, 30000);
     bindBanActions($('rows'));
+    bindFingerprintCopy($('rows'));
   }
 
   // ---------------- 身份审计页 ----------------
@@ -972,6 +1013,7 @@
           <td><span style="color:${verdictCls[r.verdict] || '#333'};font-weight:600">${verdictTxt[r.verdict] || r.verdict}</span></td>
           <td>${esc(r.ts)}</td>
           <td>${r.connCallsign ? esc(r.connCallsign) + (r.connUid ? `（${esc(r.connUid)}）` : '') : '<span class="ban-note">匿名</span>'}</td>
+          <td>${certificateFingerprintHtml('根', r.rootFingerprint)}${certificateFingerprintHtml('用户', r.userFingerprint)}</td>
           <td>${r.pktCallsign ? esc(r.pktCallsign) + (r.pktUid ? `（${esc(r.pktUid)}）` : '') : '<span class="ban-note">-</span>'}</td>
           <td class="mono">${esc(r.clientId)}</td>
           <td class="num">${r.len ?? '-'}</td>
@@ -984,6 +1026,7 @@
     }
 
     query();
+    bindFingerprintCopy($('rows'));
     ensureWizard();
     refreshStatus();
     setInterval(refreshStatus, 30000);

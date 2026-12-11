@@ -87,6 +87,9 @@ public class ClientsMeta
 /// <summary>EMQX 客户端信息</summary>
 public class EmqxClientInfo
 {
+    internal const string RootFingerprintAttr = "fmo_root_fingerprint";
+    internal const string UserFingerprintAttr = "fmo_user_fingerprint";
+
     [JsonPropertyName("clientid")] public string ClientId { get; set; } = "";
     [JsonPropertyName("username")] public string? Username { get; set; }
     [JsonPropertyName("connected")] public bool Connected { get; set; }
@@ -133,6 +136,13 @@ public class EmqxClientInfo
     /// <summary>用户编号（client_attrs.uid，可能为 null）</summary>
     public string? Uid
         => ClientAttrs is { } attrs && attrs.TryGetValue("uid", out var u) ? u : null;
+
+    public string? RootFingerprint => GetCertificateFingerprint(RootFingerprintAttr);
+    public string? UserFingerprint => GetCertificateFingerprint(UserFingerprintAttr);
+
+    private string? GetCertificateFingerprint(string name)
+        => ClientAttrs is { } attrs && attrs.TryGetValue(name, out var value) && AuditMailOptions.IsFingerprint(value)
+            ? value : null;
 }
 
 /// <summary>
@@ -156,6 +166,13 @@ public sealed class TolerantStringDictConverter : JsonConverter<Dictionary<strin
 
             var key = reader.GetString()!;
             reader.Read();
+            if ((key is EmqxClientInfo.RootFingerprintAttr or EmqxClientInfo.UserFingerprintAttr) &&
+                reader.TokenType != JsonTokenType.String)
+            {
+                reader.Skip();
+                dict.Remove(key);
+                continue;
+            }
             dict[key] = reader.TokenType switch
             {
                 JsonTokenType.String => reader.GetString()!,
