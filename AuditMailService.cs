@@ -1,11 +1,12 @@
-using System.Globalization;
-using System.Net;
-using System.Net.Mail;
+using System.Net.Sockets;
 using System.Threading.Channels;
+using MailKit.Net.Smtp;
+using MailKit.Security;
+using MimeKit;
 
 namespace EmqxMonitor;
 
-public sealed class AuditMailService(AuditMailOptions? options, ILogger<AuditMailService> logger) : BackgroundService
+public sealed class AuditMailService : BackgroundService
 {
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(10);
     private const int WindowLimit = 20;
@@ -14,85 +15,199 @@ public sealed class AuditMailService(AuditMailOptions? options, ILogger<AuditMai
         SingleReader = true,
     });
     private readonly HashSet<(string Root, string User)> _seen = [];
-    private DateTime _windowStart;
+    private readonly AuditNotificationSettings? _settings;
+    private readonly AuditMailOptions? _fixedOptions;
+    private readonly ILogger<AuditMailService> _logger;
+    private readonly AuditDeliveryHistory _history;
+    private readonly object _gate;
+    private DateTimeOffset _windowStart;
+
+    public AuditMailService(AuditMailOptions? options, ILogger<AuditMailService> logger)
+    {
+        _fixedOptions = options;
+        _logger = logger;
+        _history = new(null, "mail", logger);
+        _gate = new object();
+    }
+
+    internal AuditMailService(AuditNotificationSettings settings, ILogger<AuditMailService> logger, Database? db = null)
+    {
+        _settings = settings;
+        _logger = logger;
+        _history = new(db, "mail", logger);
+        _gate = settings.Gate;
+    }
 
     public bool TryQueue(FmoRawParser.Result packet, string? callsign, string? uid, string? rootFingerprint,
         string? userFingerprint, DateTime now, string? topic, string? caContactEmail = null)
     {
-        if (options == null || topic != "FMO/RAW" || !packet.Ok || !packet.CrcOk ||
-            string.IsNullOrWhiteSpace(callsign) ||
-            !uint.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var verifiedUid) ||
-            !AuditMailOptions.IsFingerprint(userFingerprint) ||
-            rootFingerprint == null || !options.Routes.TryGetValue(rootFingerprint, out var recipient))
-            return false;
+        var report = AuditNotificationEvent.Create(Guid.NewGuid().ToString("D"), packet, callsign, uid,
+            rootFingerprint, userFingerprint, now, topic);
+        return report != null && TryQueue(report, caContactEmail);
+    }
 
-        if (recipient == null)
+    internal bool TryQueue(AuditNotificationEvent report, string? caContactEmail)
+    {
+        lock (_gate)
         {
-            if (!AuditMailOptions.IsMailbox(caContactEmail)) return false;
-            recipient = caContactEmail;
-        }
+            var (options, changed) = Current(test: false);
+            var recipient = options?.ResolveRecipient(report.RootFingerprint, caContactEmail);
+            if (recipient == null) return false;
 
-        callsign = callsign.Trim();
-        if (packet.Uid == verifiedUid && string.Equals(packet.Callsign, callsign, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        lock (_seen)
-        {
-            if (now - _windowStart >= Window)
+            if (report.When - _windowStart >= Window)
             {
-                _windowStart = now;
+                _windowStart = report.When;
                 _seen.Clear();
             }
-            var key = (rootFingerprint, userFingerprint!);
+            var key = (report.RootFingerprint, report.UserFingerprint);
             if (_seen.Count >= WindowLimit || _seen.Contains(key)) return false;
-            if (!_queue.Writer.TryWrite(new Report(recipient, rootFingerprint, userFingerprint!, callsign, verifiedUid,
-                    packet.Callsign, packet.Uid, now)))
-                return false;
+            if (!_queue.Writer.TryWrite(new Report(report, recipient, changed))) return false;
             _seen.Add(key);
             return true;
         }
     }
 
+    internal AuditDeliveryResult? GetResult(bool test) => _history.Get(test);
+    internal void ClearTestResult() => _history.ClearTestResult();
+    internal void ClearResults()
+    {
+        _history.Clear();
+        _seen.Clear();
+        _windowStart = default;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (options == null) return;
-        await foreach (var report in _queue.Reader.ReadAllAsync(stoppingToken))
+        await foreach (var queued in _queue.Reader.ReadAllAsync(stoppingToken))
         {
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, queued.Changed);
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                using var smtp = new SmtpClient(options.Host, options.Port) { EnableSsl = options.StartTls };
-                if (!string.IsNullOrEmpty(options.User))
-                    smtp.Credentials = new NetworkCredential(options.User, options.Password);
-                using var message = new MailMessage(options.From, report.Recipient)
+                Task<string> sending;
+                lock (_gate)
                 {
-                    Subject = "FMO audit: packet identity mismatch",
-                    Body = $"""
-                        Reporting server: {options.Server}
-                        Observed (UTC): {report.When.ToUniversalTime():O}
-                        Verified root fingerprint: {report.RootFingerprint}
-                        Verified user certificate fingerprint: {report.UserFingerprint}
-                        Authenticated identity: {Printable(report.Callsign)} (UID {report.Uid})
-                        RAW packet claim: {Printable(report.PacketCallsign)} (UID {report.PacketUid})
-                        """,
-                };
-                await smtp.SendMailAsync(message, timeout.Token);
+                    var (options, changed) = Current(test: false);
+                    if (options == null || changed != queued.Changed || cancellation.IsCancellationRequested)
+                        continue;
+                    sending = SendAsync(options, queued.Event, queued.Recipient, test: false, cancellation.Token);
+                }
+                var status = await sending;
+                lock (_gate)
+                {
+                    if (!queued.Changed.IsCancellationRequested && !cancellation.IsCancellationRequested)
+                        _history.Record(new AuditDeliveryResult(DateTimeOffset.UtcNow, status, 1), test: false);
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (queued.Changed.IsCancellationRequested || cancellation.IsCancellationRequested)
             {
-                break;
-            }
-            catch (Exception ex)
-            {
-                // SMTP error text can include credentials or recipient addresses.
-                logger.LogWarning("Audit email delivery failed ({Failure}).", ex.GetType().Name);
+                if (stoppingToken.IsCancellationRequested) break;
             }
         }
     }
 
-    private static string Printable(string value) => new(value.Where(c => !char.IsControl(c)).ToArray());
+    internal async Task<AuditDeliveryResult> TestAsync(string? recipient, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!AuditMailOptions.IsMailbox(recipient)) return new(now, "invalid_recipient", 0);
 
-    private sealed record Report(string Recipient, string RootFingerprint, string UserFingerprint, string Callsign,
-        uint Uid, string PacketCallsign, uint PacketUid, DateTime When);
+        CancellationTokenSource cancellation;
+        CancellationToken revision;
+        Task<string> sending;
+        lock (_gate)
+        {
+            var (options, changed) = Current(test: true);
+            if (options == null) return new(now, "disabled", 0);
+            if (!_history.TryStartTest(now)) return new(now, "rate_limited", 0);
+
+            revision = changed;
+            cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, revision);
+            sending = SendAsync(options, AuditNotificationEvent.Test(now), recipient, test: true, cancellation.Token);
+        }
+
+        using (cancellation)
+        {
+            try
+            {
+                var status = await sending;
+                lock (_gate)
+                {
+                    if (!revision.IsCancellationRequested && !cancellation.IsCancellationRequested)
+                        return _history.Record(new(DateTimeOffset.UtcNow, status, 1), test: true);
+                }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+
+        return new(DateTimeOffset.UtcNow, "configuration_changed", 0);
+    }
+
+    private (AuditMailOptions? Value, CancellationToken Changed) Current(bool test)
+        => _settings == null ? (_fixedOptions, default) : test ? _settings.MailTest : _settings.Mail;
+
+    private async Task<string> SendAsync(AuditMailOptions options, AuditNotificationEvent report, string recipient,
+        bool test, CancellationToken cancellationToken)
+    {
+        var failure = "smtp_connection";
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            using var smtp = new SmtpClient();
+            await smtp.ConnectAsync(options.Host, options.Port, options.Encryption, timeout.Token);
+            if (!string.IsNullOrEmpty(options.User))
+            {
+                failure = "smtp_auth";
+                await smtp.AuthenticateAsync(options.User, options.Password!, timeout.Token);
+            }
+
+            failure = "smtp_rejected";
+            var message = new MimeMessage();
+            message.From.Add(new MailboxAddress("", options.From));
+            message.To.Add(new MailboxAddress("", recipient));
+            message.Subject = test ? "FMO audit: notification test" : "FMO audit: packet identity mismatch";
+            message.Body = new TextPart("plain")
+            {
+                Text = test ? $"FMO audit notification test from {options.Server}." : $"""
+                    Reporting server: {options.Server}
+                    Observed (UTC): {report.When.UtcDateTime:O}
+                    Verified root fingerprint: {report.RootFingerprint}
+                    Verified user certificate fingerprint: {report.UserFingerprint}
+                    Authenticated identity: {report.Callsign} (UID {report.Uid})
+                    RAW packet claim: {report.PacketCallsign} (UID {report.PacketUid})
+                    """,
+            };
+            var result = await smtp.SendAsync(FormatOptions.Default, new SmtpSendRequest(message), timeout.Token);
+            return result.AcceptedRecipients.Count > 0 ? "sent" : "smtp_recipient";
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return "timeout";
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Provider diagnostics can contain addresses or credentials.
+            var reason = ex switch
+            {
+                SslHandshakeException => "smtp_tls",
+                NotSupportedException when failure == "smtp_connection" => "smtp_tls",
+                SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain } => "smtp_dns",
+                SocketException => "smtp_connection",
+                SmtpCommandException { ErrorCode: SmtpErrorCode.SenderNotAccepted } => "smtp_sender",
+                SmtpCommandException { ErrorCode: SmtpErrorCode.RecipientNotAccepted } => "smtp_recipient",
+                _ => failure,
+            };
+            _logger.LogWarning("Audit email delivery failed ({Failure}, {Type}).", reason, ex.GetType().Name);
+            return reason;
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
+    }
+
+    private sealed record Report(AuditNotificationEvent Event, string Recipient, CancellationToken Changed);
 }

@@ -111,6 +111,8 @@ td {
 }
 tbody tr:hover { background: #fafafa; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.certificate-fingerprint + .certificate-fingerprint { margin-top: 4px; }
+.certificate-fingerprint .btn { padding: 0 6px; margin-left: 4px; }
 .name-cell { cursor: pointer; font-weight: 600; color: #1565c0; }
 .name-cell:hover { text-decoration: underline; }
 .rank-top1 { color: #c62828; font-weight: 700; }

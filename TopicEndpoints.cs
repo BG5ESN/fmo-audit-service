@@ -11,7 +11,7 @@ public static class TopicEndpoints
     {
         // POST /api/ingest — EMQX 规则引擎消息事件入口（token 校验）
         // 注意：必须同步 await 读 body——异步 Task.Run 读 Request.Body 在响应返回后不可读
-        app.MapPost("/api/ingest", async (HttpContext ctx, TopicIngestService ingest, AuditMailService mail) =>
+        app.MapPost("/api/ingest", async (HttpContext ctx, TopicIngestService ingest, AuditNotifications notifications) =>
         {
             var token = settings.IngestToken;
             var got = ctx.Request.Headers["X-Ingest-Token"].FirstOrDefault();
@@ -63,7 +63,7 @@ public static class TopicEndpoints
                     var now = DateTime.Now;
                     ingest.Ingest(topic, username, uid, clientid, bytes, now);
                     await RunIdentityAuditAsync(raw, topic, username, uid, clientid, now, topicIngest, db, emqx, collector,
-                        mail, auditAttrs ? ca : default);
+                        notifications, auditAttrs ? ca : default);
                 }
             }
             catch (Exception ex)
@@ -222,7 +222,7 @@ public static class TopicEndpoints
     // 包头审计（身份控制）：解包 FMO/RAW 包头 → 比对连接身份 → KICK 自动拉黑 / WARN 仅记录 / FAIL 降级
     private static async Task RunIdentityAuditAsync(byte[]? raw, string? topic, string? connCallsign, string? connUid, string? clientid, DateTime now,
         TopicIngestService topicIngest, Database db, EmqxClient emqx, CollectorService collector,
-        AuditMailService mail, JsonElement clientAttrs)
+        AuditNotifications notifications, JsonElement clientAttrs)
     {
         if (raw == null || raw.Length == 0) return;   // 无 payload（文本统计模式）不审计
         var parsed = FmoRawParser.Parse(raw);
@@ -233,7 +233,16 @@ public static class TopicEndpoints
             // FAIL：非法包（长度/len 不符/超 MTU），降级仅记录，不处置；限流防刷库放大
             if (!topicIngest.FailThrottled())
             {
-                try { db.WriteAuditPacket(new AuditPacketRow { Ts = ts, Topic = topic ?? "", ClientId = clientid ?? "", Verdict = "FAIL", Len = raw.Length }); }
+                try
+                {
+                    db.WriteAuditPacket(new AuditPacketRow
+                    {
+                        Ts = ts, Topic = topic ?? "", ClientId = clientid ?? "", Verdict = "FAIL", Len = raw.Length,
+                        RootFingerprint = ReadFingerprintAttr(clientAttrs, EmqxClientInfo.RootFingerprintAttr),
+                        UserFingerprint = ReadFingerprintAttr(clientAttrs, EmqxClientInfo.UserFingerprintAttr),
+                        EventId = Guid.NewGuid().ToString("D"),
+                    });
+                }
                 catch (Exception ex) { Console.Error.WriteLine($"[Audit] FAIL 落库失败: {ex.Message}"); }
             }
             return;
@@ -288,6 +297,9 @@ public static class TopicEndpoints
             }
         }
 
+        var rootFingerprint = ReadFingerprintAttr(clientAttrs, EmqxClientInfo.RootFingerprintAttr);
+        var userFingerprint = ReadFingerprintAttr(clientAttrs, EmqxClientInfo.UserFingerprintAttr);
+        var eventId = Guid.NewGuid().ToString("D");
         try
         {
             db.WriteAuditPacket(new AuditPacketRow
@@ -308,6 +320,9 @@ public static class TopicEndpoints
                 PktTs = parsed.Timestamp.ToString(),
                 StreamBegin = parsed.StreamBeginUtc.ToString(),
                 Ban = ban,
+                RootFingerprint = rootFingerprint,
+                UserFingerprint = userFingerprint,
+                EventId = eventId,
             });
         }
         catch (Exception ex)
@@ -316,15 +331,33 @@ public static class TopicEndpoints
             return;
         }
 
-        // Do not use the username fallback for off-node reporting.
+        // Reporting uses the broker's verified connection identity directly.
         if (verdict == "KICK" && clientAttrs.ValueKind == JsonValueKind.Object)
-            mail.TryQueue(parsed, ReadStringAttr(clientAttrs, "callsign"), connUid,
-                ReadStringAttr(clientAttrs, "fmo_root_fingerprint"), ReadStringAttr(clientAttrs, "fmo_user_fingerprint"),
-                now.ToUniversalTime(), topic, ReadStringAttr(clientAttrs, "fmo_ca_contact_email"));
+            notifications.TryQueue(eventId, parsed, ReadStringAttr(clientAttrs, "callsign"), ReadTrustedUid(clientAttrs),
+                rootFingerprint, userFingerprint, now.ToUniversalTime(), topic,
+                ReadStringAttr(clientAttrs, "fmo_ca_contact_email"));
     }
 
     private static string? ReadStringAttr(JsonElement attrs, string name) =>
-        attrs.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        attrs.ValueKind == JsonValueKind.Object && attrs.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string? ReadFingerprintAttr(JsonElement attrs, string name)
+    {
+        var value = ReadStringAttr(attrs, name);
+        return AuditMailOptions.IsFingerprint(value) ? value : null;
+    }
+
+    private static string? ReadTrustedUid(JsonElement attrs)
+    {
+        if (!attrs.TryGetProperty("uid", out var value)) return null;
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Number => value.GetRawText(),
+            _ => null,
+        };
+    }
 
 static string GetLanIp()
     {

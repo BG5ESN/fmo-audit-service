@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Mail;
 using System.Text.Json;
+using MailKit.Security;
 
 namespace EmqxMonitor;
 
@@ -8,16 +9,20 @@ public sealed class AuditMailOptions
 {
     private const string Prefix = "FAS_AUDIT_MAIL_";
 
-    private AuditMailOptions() { }
+    internal AuditMailOptions() { }
 
-    internal string Host { get; private init; } = "";
-    public int Port { get; private init; }
-    public bool StartTls { get; private init; }
-    internal string? User { get; private init; }
-    internal string? Password { get; private init; }
-    internal string From { get; private init; } = "";
-    internal string Server { get; private init; } = "";
-    internal IReadOnlyDictionary<string, string?> Routes { get; private init; } = new Dictionary<string, string?>();
+    internal string Host { get; init; } = "";
+    public int Port { get; init; }
+    public bool StartTls => Encryption == SecureSocketOptions.StartTls;
+    internal SecureSocketOptions Encryption { get; init; }
+    internal string? User { get; init; }
+    internal string? Password { get; init; }
+    internal string From { get; init; } = "";
+    internal string Server { get; init; } = "";
+    internal IReadOnlyDictionary<string, string?> Routes { get; init; } = new Dictionary<string, string?>();
+
+    internal bool PreferCertificateContact { get; init; }
+    internal bool AutoNotifyCertificateContacts { get; init; }
 
     public static AuditMailOptions? Parse(Func<string, string?> get)
     {
@@ -57,9 +62,20 @@ public sealed class AuditMailOptions
 
         return new AuditMailOptions
         {
-            Host = host, Port = port, StartTls = startTls, User = user, Password = password,
-            From = from!, Server = server, Routes = routes,
+            Host = host, Port = port, User = user, Password = password, From = from!, Server = server, Routes = routes,
+            Encryption = startTls ? SecureSocketOptions.StartTls : SecureSocketOptions.None,
         };
+    }
+
+    internal string? ResolveRecipient(string rootFingerprint, string? certificateContact)
+    {
+        if (!Routes.TryGetValue(rootFingerprint, out var configuredAddress) && !AutoNotifyCertificateContacts)
+            return null;
+
+        if ((PreferCertificateContact || configuredAddress == null) && IsMailbox(certificateContact))
+            return certificateContact;
+
+        return configuredAddress;
     }
 
     private static Dictionary<string, string?> ParseRoutes(string json)

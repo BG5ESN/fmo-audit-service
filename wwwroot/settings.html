@@ -111,6 +111,195 @@
     </div>
   </div>
 
+  <section class="config-section" aria-labelledby="notify-title">
+    <h2 class="config-section-title" id="notify-title">审计通知</h2>
+    <div class="config-section-body">
+      <p class="kv" style="line-height:1.7">EMQX 通过上方的主题统计接口将事件送入 FAS。FAS 可按信任根独立发送邮件和出站 Webhook。请从信任清单复制完整的 43 字符根指纹。</p>
+      <button class="btn btn-small" type="button" id="notify-refresh">刷新通知状态</button>
+      <div class="form-msg" id="notify-load-msg" role="status">加载中…</div>
+
+      <section class="config-section" aria-labelledby="notify-mail-title" style="margin-top:4px">
+        <h3 class="config-section-title" id="notify-mail-title">SMTP 邮件</h3>
+        <div class="config-section-body">
+          <p class="kv">配置来源 <b id="notify-mail-source">—</b> · 状态 <b id="notify-mail-status">—</b></p>
+          <div id="notify-mail-legacy" class="hidden" style="margin:10px 0">
+            <p class="kv" style="line-height:1.7">接管前沿用环境变量的收件规则。导入后由网页管理整份配置，原指定地址将成为备用收件地址。</p>
+            <button class="btn" type="button" id="notify-mail-import">导入并切换</button>
+            <button class="btn" type="button" id="notify-mail-takeover">手动接管</button>
+          </div>
+          <form id="notify-mail-form" autocomplete="off">
+            <fieldset id="notify-mail-config" disabled style="border:0;min-width:0">
+              <div class="form-row">
+                <label><input type="checkbox" id="notify-mail-enabled"> 启用审计邮件</label>
+                <p class="kv" id="notify-mail-scope"></p>
+                <label id="notify-mail-scope-opt-in" class="hidden" style="margin-top:6px">
+                  <input type="checkbox" id="notify-mail-expand-scope"> 确认扩大通知范围，自动向所有 SAS 信任根的有效证书联系人发信
+                </label>
+              </div>
+              <div style="display:grid;gap:0 12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))">
+                <div class="form-row">
+                  <label for="notify-mail-host">SMTP 服务器</label>
+                  <input class="text-input" id="notify-mail-host" placeholder="smtp.example.com" spellcheck="false">
+                </div>
+                <div class="form-row">
+                  <label for="notify-mail-port">SMTP 端口</label>
+                  <input class="text-input" id="notify-mail-port" type="number" min="1" max="65535" value="587">
+                </div>
+                <div class="form-row">
+                  <label for="notify-mail-user">登录账号</label>
+                  <input class="text-input" id="notify-mail-user" autocomplete="off" spellcheck="false"
+                    aria-describedby="notify-mail-user-help">
+                  <p class="kv" id="notify-mail-user-help">通常填完整邮箱。使用无需登录的 SMTP 中继时留空。</p>
+                </div>
+                <div class="form-row">
+                  <label for="notify-mail-password">密码或 SMTP 授权码</label>
+                  <input class="text-input" id="notify-mail-password" type="password" autocomplete="new-password">
+                  <label id="notify-mail-clear-row" class="hidden" style="margin-top:6px">
+                    <input type="checkbox" id="notify-mail-clear"> 清除已保存的密码
+                  </label>
+                </div>
+              </div>
+              <div class="form-row hidden" id="notify-mail-from-row">
+                <label for="notify-mail-from">发件地址</label>
+                <input class="text-input" id="notify-mail-from" inputmode="email" spellcheck="false"
+                  aria-describedby="notify-mail-from-help">
+                <p class="kv" id="notify-mail-from-help"></p>
+              </div>
+              <p class="kv hidden" id="notify-mail-sender-summary">使用登录账号作为发件地址。</p>
+              <details id="notify-mail-advanced" style="margin:8px 0 12px">
+                <summary style="cursor:pointer">高级选项</summary>
+                <div style="display:grid;gap:0 12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));margin-top:8px">
+                  <div class="form-row hidden" id="notify-mail-encryption-row">
+                    <label for="notify-mail-encryption">连接加密（有特殊要求时调整）</label>
+                    <select class="text-input" id="notify-mail-encryption">
+                      <option value="auto">自动（推荐）</option>
+                      <option value="tls">建立连接时加密</option>
+                      <option value="starttls">建立连接后升级加密</option>
+                      <option value="none">不加密（仅限无需登录的可信中继）</option>
+                    </select>
+                  </div>
+                  <div class="form-row">
+                    <label for="notify-mail-server">通知中的服务器名称（可选）</label>
+                    <input class="text-input" id="notify-mail-server" maxlength="80" placeholder="FAS">
+                  </div>
+                </div>
+                <div class="form-row hidden" id="notify-mail-override-row">
+                  <label><input type="checkbox" id="notify-mail-override"> 单独指定发件地址</label>
+                </div>
+              </details>
+              <p class="kv" id="notify-mail-route-help"></p>
+              <div id="notify-mail-routes"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+                <button class="btn" type="button" id="notify-mail-add">添加收件规则</button>
+                <button class="btn btn-primary" type="submit">保存邮件配置</button>
+              </div>
+            </fieldset>
+          </form>
+          <form id="notify-mail-test-form" style="border-top:1px solid #e5e5e5;margin-top:14px;padding-top:12px">
+            <fieldset id="notify-mail-test-controls" disabled style="border:0;min-width:0">
+              <div class="form-row">
+                <label for="notify-mail-test-recipient">测试收件地址</label>
+                <input class="text-input" id="notify-mail-test-recipient" inputmode="email" autocomplete="off" required>
+              </div>
+              <button class="btn" type="submit">发送测试邮件</button>
+              <span class="kv">修改后请先保存，再发送测试邮件。</span>
+            </fieldset>
+          </form>
+          <div class="form-msg" id="notify-mail-msg" role="status"></div>
+          <p class="kv">最近投递 <b id="notify-mail-delivery">—</b></p>
+          <p class="kv">最近测试 <b id="notify-mail-test-result">—</b></p>
+        </div>
+      </section>
+
+      <section class="config-section" aria-labelledby="notify-webhook-title">
+        <h3 class="config-section-title" id="notify-webhook-title">出站 Webhook</h3>
+        <div class="config-section-body">
+          <p class="kv">状态 <b id="notify-webhook-status">—</b></p>
+          <form id="notify-webhook-form" autocomplete="off">
+            <fieldset id="notify-webhook-config" disabled style="border:0;min-width:0">
+              <div class="form-row">
+                <label><input type="checkbox" id="notify-webhook-enabled"> 启用出站 Webhook</label>
+              </div>
+              <div class="form-row">
+                <label for="notify-webhook-url">接收 URL（HTTPS，可指定端口）</label>
+                <input class="text-input" id="notify-webhook-url" type="url" maxlength="2048" placeholder="https://notify.example.com:8443/audit" spellcheck="false">
+              </div>
+              <div class="form-row">
+                <label for="notify-webhook-secret">签名密钥（只写）</label>
+                <input class="text-input" id="notify-webhook-secret" type="password" autocomplete="new-password">
+                <label style="margin-top:6px"><input type="checkbox" id="notify-webhook-clear"> 清除已保存的签名密钥</label>
+              </div>
+              <p class="kv">仅为已添加的根推送实时通知。</p>
+              <div id="notify-webhook-routes"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+                <button class="btn" type="button" id="notify-webhook-add">添加信任根</button>
+                <button class="btn btn-primary" type="submit">保存 Webhook 配置</button>
+              </div>
+            </fieldset>
+          </form>
+          <form id="notify-webhook-test-form" style="border-top:1px solid #e5e5e5;margin-top:14px;padding-top:12px">
+            <fieldset id="notify-webhook-test-controls" disabled style="border:0;min-width:0">
+              <button class="btn" type="submit">发送测试事件</button>
+              <span class="kv">使用已保存的接收地址和签名密钥。</span>
+            </fieldset>
+          </form>
+          <div class="form-msg" id="notify-webhook-msg" role="status"></div>
+          <p class="kv">最近投递 <b id="notify-webhook-delivery">—</b></p>
+          <p class="kv">最近测试 <b id="notify-webhook-test-result">—</b></p>
+          <details id="notify-webhook-protocol" style="border-top:1px solid #e5e5e5;margin-top:14px;padding-top:12px">
+            <summary style="cursor:pointer;font-weight:600">Webhook 数据协议（v1）</summary>
+            <div style="margin-top:10px;line-height:1.65">
+              <p class="kv">FAS 通过 HTTPS <code>POST</code> 向接收 URL 发送 UTF-8 JSON，<code>Content-Type</code> 为 <code>application/json</code>。</p>
+              <h4>请求体示例</h4>
+              <pre style="overflow:auto;background:#f5f6f8;padding:10px;margin:6px 0"><code>{
+  "version": 1,
+  "event_type": "identity_mismatch",
+  "event_id": "4bf806fe-a417-4300-a561-b95950bb7a10",
+  "observed_at": "2026-12-09T12:00:00+00:00",
+  "authenticated": { "callsign": "ZZ0FA1", "uid": 79011 },
+  "claimed": { "callsign": "ZZ0BAD", "uid": 79903 },
+  "root_fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "user_fingerprint": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+}</code></pre>
+              <p class="kv"><code>observed_at</code> 是事件发生时的 UTC 时间。<code>authenticated</code> 是认证连接身份，<code>claimed</code> 是报文声明身份。UID 是数字，证书指纹为 43 字符无填充 base64url。测试请求的 <code>event_type</code> 为 <code>test</code>，两个指纹字段为 <code>null</code>。</p>
+              <h4>请求头与验签</h4>
+              <ul class="kv" style="padding-left:20px">
+                <li><code>X-FAS-Timestamp</code> 是本次请求的时间戳，十进制 Unix 秒。</li>
+                <li><code>X-FAS-Signature</code> 的格式为 <code>v1=</code> 加 由 64 个小写十六进制字符组成的摘要。</li>
+                <li>用同一共享密钥的 UTF-8 字节计算 HMAC-SHA256。签名数据依次为 <code>X-FAS-Timestamp</code> 的 ASCII 字节、一个英文点号和原始请求体字节。验签时请保留原始请求体，避免重新序列化 JSON。</li>
+                <li>接收端校验时间窗、用恒定时间比较签名，再处理事件。</li>
+              </ul>
+              <h4>确认与重试</h4>
+              <p class="kv">接收端处理成功后返回任一 <code>2xx</code>，例如 <code>204</code>。真实事件投递失败后依次等待 10、30、60 秒重试，最多投递 4 次。重试沿用 <code>event_id</code>，每次生成新的时间戳和签名。接收端应按 <code>event_id</code> 去重，已处理的重复请求也可直接返回 <code>2xx</code>。手动测试只发送一次。</p>
+            </div>
+          </details>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <template id="notify-root-template">
+    <fieldset style="border:1px solid #e5e5e5;min-width:0;margin-top:8px;padding:8px 10px">
+      <div class="form-row">
+        <label>根证书指纹
+          <input class="text-input mono" data-field="fingerprint" pattern="[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]" title="请粘贴 43 字符的完整 SHA-256 根指纹" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        </label>
+      </div>
+      <div class="form-row">
+        <label>备注（可选）
+          <input class="text-input" data-field="remark" maxlength="120">
+        </label>
+      </div>
+      <div class="form-row" data-mail-route>
+        <label>备用收件地址（可选）
+          <input class="text-input" data-field="recipient" inputmode="email" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="kv">仅在 SAS 未提供有效的证书联系人时使用。留空且没有有效联系人时，只记录审计。</p>
+      </div>
+      <button class="btn btn-small" type="button" data-remove>移除规则</button>
+    </fieldset>
+  </template>
+
   <div class="config-section">
     <div class="config-section-title">兼容性自检（EMQX 版本 + API）</div>
     <div class="config-section-body">
@@ -198,5 +387,6 @@
 </div>
 
 <script src="app.js"></script>
+<script src="audit-notifications.js"></script>
 </body>
 </html>
